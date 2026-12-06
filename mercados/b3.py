@@ -8,7 +8,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
-from typing import Dict, List, Optional
+from pathlib import Path
+from typing import Any, BinaryIO, Dict, Iterator, List, Optional
 from urllib.parse import urljoin
 from zipfile import ZipFile
 
@@ -51,7 +52,7 @@ def parse_decimal(value, places=2):
     return Decimal(value).quantize(quantization)
 
 
-def json_decode(data):
+def json_decode(data: str) -> Any:  # `Any`: o JSON das fontes não tem formato único
     try:
         return json.loads(data)
     except json.decoder.JSONDecodeError:
@@ -398,7 +399,7 @@ class NegociacaoBolsa:
         assert not row, f"Dados de negociação não extraídos: {row=}"
         return obj
 
-    def serialize(self):
+    def serialize(self) -> dict[str, Decimal | int | str | datetime.date | None]:
         return {
             "quantidade": self.quantidade,
             "pontos_strike": self.pontos_strike,
@@ -800,7 +801,7 @@ class NegociacaoBalcao:
         assert not row
         return obj
 
-    def serialize(self):
+    def serialize(self) -> dict[str, Decimal | str | datetime.date | None]:
         return {
             "codigo": self.codigo,
             "codigo_if": self.codigo_if,
@@ -1295,10 +1296,11 @@ class B3:
             decode_json=False,
         )
 
-    def _make_url_params(self, params):
+    def _make_url_params(self, params: dict[str, Any]) -> str:
         return base64.b64encode(json.dumps(params, separators=(",", ":")).encode("utf-8")).decode("ascii")
 
-    def url_negociacao_bolsa(self, frequencia: str, data: datetime.date):
+    @staticmethod
+    def url_negociacao_bolsa(frequencia: str, data: datetime.date) -> str:
         """
         :param frequencia: deve ser "dia", "mês" ou "ano"
         :param data: data desejada (use o dia "01" caso frequência seja "mês" e o dia e mês "01" caso frequência seja
@@ -1314,8 +1316,31 @@ class B3:
         elif frequencia == "ano":
             date = data.strftime("%Y")
             return f"https://bvmf.bmfbovespa.com.br/InstDados/SerHist/COTAHIST_A{date}.ZIP"
+        raise ValueError(f"Frequência desconhecida: {repr(frequencia)}")
 
-    def negociacao_bolsa(self, frequencia: str, data: datetime.date):
+    @staticmethod
+    def le_zip_negociacao_bolsa(arquivo: str | Path | BinaryIO) -> Iterator[NegociacaoBolsa]:
+        """
+        Lê um arquivo ZIP de cotações históricas (COTAHIST) já baixado e gera um `NegociacaoBolsa` por registro
+
+        Não faz requisições: use junto com `url_negociacao_bolsa` quando o download é feito (e guardado em disco) por
+        quem chama.
+
+        :param arquivo: caminho do ZIP ou objeto de arquivo binário
+        """
+        with ZipFile(arquivo) as zf:
+            if len(zf.filelist) != 1:
+                filenames = ", ".join(sorted(info.filename for info in zf.filelist))
+                raise RuntimeError(
+                    f"Esperado apenas um arquivo dentro do ZIP de negociação em bolsa, encontrados: {filenames}"
+                )
+            with io.TextIOWrapper(zf.open(zf.filelist[0].filename), encoding="iso-8859-1") as fobj:
+                for line in fobj:
+                    if line[:2] != "01":  # Não é um registro de fato
+                        continue
+                    yield NegociacaoBolsa.from_line(line)
+
+    def negociacao_bolsa(self, frequencia: str, data: datetime.date) -> Iterator[NegociacaoBolsa]:
         """
         Baixa cotação para uma determinada data (dia, mês ou ano)
 
@@ -1334,21 +1359,12 @@ class B3:
         url = self.url_negociacao_bolsa(frequencia, data)
         # TODO: salvar arquivo em cache
         response = self.session.get(url, verify=False, timeout=self.timeout)
-        if len(response.content) == 0:  # Arquivo vazio (provavelmente dia sem pregão)
-            return ValueError(
-                f"Data {data} possui arquivo de cotação vazio (provavelmente não teve pregão ou data no futuro)"
+        # Dia sem pregão ou data no futuro: a B3 responde HTTP 404 (em 2026) ou, antes disso, um arquivo vazio
+        if response.status_code == 404 or len(response.content) == 0:
+            raise ValueError(
+                f"Data {data} não possui arquivo de cotação (provavelmente não teve pregão ou data no futuro)"
             )
-        zf = ZipFile(io.BytesIO(response.content))
-        if len(zf.filelist) != 1:
-            filenames = ", ".join(sorted(info.filename for info in zf.filelist))
-            raise RuntimeError(
-                f"Esperado apenas um arquivo dentro do ZIP de negociação em bolsa, encontrados: {filenames}"
-            )
-        fobj = io.TextIOWrapper(zf.open(zf.filelist[0].filename), encoding="iso-8859-1")
-        for line in fobj:
-            if line[:2] != "01":  # Não é um registro de fato
-                continue
-            yield NegociacaoBolsa.from_line(line)
+        yield from self.le_zip_negociacao_bolsa(io.BytesIO(response.content))
 
     def url_intradiaria_zip(self, data: datetime.date):
         # <https://www.b3.com.br/pt_br/market-data-e-indices/servicos-de-dados/market-data/cotacoes/cotacoes/>
@@ -1379,20 +1395,19 @@ class B3:
 
     def request(
         self,
-        url,
-        url_params=None,
-        params=None,
-        method="GET",
-        timeout=None,
-        decode_json=True,
-        verify_ssl=False,
-        json_data=None,
-        max_tries=5,
-        wait_between_errors=0.5,
-    ):
+        url: str,
+        url_params: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        method: str = "GET",
+        timeout: float | None = None,
+        decode_json: bool = True,
+        verify_ssl: bool = False,
+        json_data: Any = None,
+        max_tries: int = 5,
+        wait_between_errors: float = 0.5,
+    ) -> Any:  # `Any`: o JSON decodificado da fonte ou, com `decode_json=False`, a resposta HTTP
         if url_params is not None:
-            url_params = self._make_url_params(url_params)
-            url = urljoin(url, url_params)
+            url = urljoin(url, self._make_url_params(url_params))
         if timeout is None:
             timeout = self.timeout
         tried = 0
@@ -1734,22 +1749,42 @@ class B3:
         reader = csv.DictReader(io.StringIO(decoded_data), delimiter=";")
         yield from reader
 
-    def negociacao_balcao(self, date):
-        response = self.request(
-            "https://bvmf.bmfbovespa.com.br/NegociosRealizados/Registro/DownloadArquivoDiretorio",
-            params={"data": date.strftime("%d-%m-%Y")},
-            decode_json=False,
+    @staticmethod
+    def url_negociacao_balcao(data: datetime.date) -> str:
+        """URL do arquivo de negócios de balcão registrados em uma data"""
+        return (
+            "https://bvmf.bmfbovespa.com.br/NegociosRealizados/Registro/DownloadArquivoDiretorio"
+            f"?data={data.strftime('%d-%m-%Y')}"
         )
-        if response.status_code == 404:  # No data for this date
-            return
-        decoded_data = base64.b64decode(response.text).decode("ISO-8859-1")
-        csv_data = decoded_data[decoded_data.find("\n") + 1 :]
-        reader = csv.DictReader(io.StringIO(csv_data), delimiter=";")
-        for row in reader:
+
+    @staticmethod
+    def le_negociacao_balcao(arquivo: str | Path | BinaryIO) -> Iterator[NegociacaoBalcao]:
+        """
+        Lê um arquivo de negócios de balcão já baixado e gera um `NegociacaoBalcao` por negócio
+
+        O conteúdo é o que a B3 entrega: um CSV em ISO-8859-1 codificado em Base64, cuja primeira linha traz a data e
+        hora da última atualização. Arquivo vazio (data sem negócios) não gera registros. Não faz requisições: use
+        junto com `url_negociacao_balcao` quando o download é feito (e guardado em disco) por quem chama.
+
+        :param arquivo: caminho do arquivo ou objeto de arquivo binário
+        """
+        if isinstance(arquivo, (str, Path)):
+            encoded_data = Path(arquivo).read_bytes()
+        else:
+            encoded_data = arquivo.read()
+        fobj = io.TextIOWrapper(io.BytesIO(base64.b64decode(encoded_data)), encoding="iso-8859-1", newline="")
+        fobj.readline()  # Primeira linha: "Data/Hora da ultima atualizacao: ..."
+        for row in csv.DictReader(fobj, delimiter=";"):
             for field in ("Cod. Isin", "Data Liquidacao"):
                 if field not in row:
                     row[field] = None
             yield NegociacaoBalcao.from_dict(row)
+
+    def negociacao_balcao(self, date: datetime.date) -> Iterator[NegociacaoBalcao]:
+        response = self.request(self.url_negociacao_balcao(date), decode_json=False)
+        if response.status_code == 404:  # No data for this date
+            return
+        yield from self.le_negociacao_balcao(io.BytesIO(response.content))
 
     def valor_indice(self, indice: str, ano: int):
         if indice not in self.indices:
