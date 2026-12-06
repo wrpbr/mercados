@@ -35,7 +35,7 @@ class TituloRendaFixa:
         elif nome.startswith("Tesouro IPCA+") or nome.startswith("Tesouro Renda+") or nome.startswith("Tesouro Educa+"):
             indexador = "IPCA"
         else:
-            raise ValueError("Título com indexador desconhecido: {repr(nome)}")
+            raise ValueError(f"Título com indexador desconhecido: {repr(nome)}")
         obj = cls(
             nome=nome,
             indexador=indexador,

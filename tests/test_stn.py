@@ -1,7 +1,10 @@
 import datetime
+import io
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock
+
+import pytest
 
 from mercados.stn import Tesouro, TituloRendaFixa
 
@@ -45,6 +48,14 @@ def test_le_csv_historico_titulos_nao_le_tudo_de_uma_vez() -> None:
         assert primeiro.nome == "Tesouro Selic"
         # Só o cabeçalho e as primeiras linhas foram consumidos: o restante do arquivo ainda não foi lido
         assert fobj.read() != ""
+
+
+def test_titulo_com_indexador_desconhecido_mostra_o_nome() -> None:
+    # Mesma linha real do "Tesouro Selic", com um nome de título que a biblioteca não conhece
+    linhas = TITULOS_AMOSTRA.read_text(encoding="ascii").splitlines(keepends=True)
+    csv_data = linhas[0] + linhas[1].replace("Tesouro Selic", "Tesouro Novo")
+    with pytest.raises(ValueError, match="'Tesouro Novo'"):
+        list(Tesouro.le_csv_historico_titulos(io.StringIO(csv_data)))
 
 
 def test_historico_titulos_baixa_le_e_ordena() -> None:
