@@ -100,7 +100,7 @@ class FundosNet:
     base_url = "https://fnet.bmfbovespa.com.br/fnet/publico/"
 
     def __init__(
-        self, user_agent: str = USER_AGENT, proxy: str | None = None, timeout: float = 15.0, verify_ssl: bool = False
+        self, user_agent: str = USER_AGENT, proxy: str | None = None, timeout: float = 15.0, verify_ssl: bool = True
     ) -> None:
         self._user_agent = user_agent
         self._proxy = proxy
@@ -608,7 +608,7 @@ def main(args):
                     writer.writeheader()
                 writer.writerow(row)
                 if download_path:
-                    response = fnet.session.get(documento.url, verify=False)
+                    response = fnet.session.get(documento.url, verify=fnet.verify_ssl)
                     content_type = response.headers.get("Content-Type")
                     filename = download_path / Path(format_document_path(modelo_nome_arquivo, documento, content_type))
                     filename.parent.mkdir(parents=True, exist_ok=True)

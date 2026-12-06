@@ -222,9 +222,6 @@ def slug(text, separator="_", permitted_chars="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg
 
 
 def create_session(user_agent: str = USER_AGENT, proxy: Optional[str] = None):
-    import urllib3  # noqa
-
-    urllib3.disable_warnings()
     session = requests.Session()
     adapter = HTTPAdapter(
         max_retries=Retry(

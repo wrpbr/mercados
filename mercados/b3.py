@@ -1358,7 +1358,7 @@ class B3:
 
         url = self.url_negociacao_bolsa(frequencia, data)
         # TODO: salvar arquivo em cache
-        response = self.session.get(url, verify=False, timeout=self.timeout)
+        response = self.session.get(url, timeout=self.timeout)
         # Dia sem pregão ou data no futuro: a B3 responde HTTP 404 (em 2026) ou, antes disso, um arquivo vazio
         if response.status_code == 404 or len(response.content) == 0:
             raise ValueError(
@@ -1401,7 +1401,7 @@ class B3:
         method: str = "GET",
         timeout: float | None = None,
         decode_json: bool = True,
-        verify_ssl: bool = False,
+        verify_ssl: bool = True,
         json_data: Any = None,
         max_tries: int = 5,
         wait_between_errors: float = 0.5,
@@ -2104,7 +2104,7 @@ class B3:
         API acessível pela página <https://www.b3.com.br/pt_br/market-data-e-indices/servicos-de-dados/market-data/cotacoes/outros-ativos.htm>
         """
         url = f"https://cotacao.b3.com.br/mds/api/v1/DailyFluctuationHistory/{codigo_negociacao}"
-        response = self.request(url, decode_json=True, verify_ssl=False)
+        response = self.request(url, decode_json=True)
         data = parse_date("iso-date", response["TradgFlr"]["date"])
         ticker = response["TradgFlr"]["scty"]["symb"]
         assert (

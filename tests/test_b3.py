@@ -207,3 +207,17 @@ def test_negociacao_balcao_baixa_e_le() -> None:
         "GET",
         "https://bvmf.bmfbovespa.com.br/NegociosRealizados/Registro/DownloadArquivoDiretorio?data=04-12-2026",
     )
+
+
+def test_requisicoes_verificam_o_certificado_do_servidor() -> None:
+    b3 = cria_b3_sem_rede()
+    b3.session.request.return_value = MagicMock(status_code=200, text="")
+    b3.session.get.return_value = MagicMock(status_code=404, content=b"")
+
+    b3.request("https://sistemaswebb3-listados.b3.com.br/exemplo", decode_json=False)
+    assert b3.session.request.call_args.kwargs["verify"] is True
+
+    with pytest.raises(ValueError, match="não possui arquivo de cotação"):
+        list(b3.negociacao_bolsa("dia", datetime.date(2026, 12, 6)))
+    # Sem o argumento `verify`, o `requests` verifica o certificado
+    assert b3.session.get.call_args.kwargs.get("verify", True) is True

@@ -201,3 +201,8 @@ def test_paginate_termina_em_404():
     itens = list(fnet.paginate("pesquisar", retry_delay=0.0))
     assert itens == []
     assert fnet.request.call_count == 1
+
+
+def test_verifica_certificado_por_padrao() -> None:
+    assert FundosNet().verify_ssl is True
+    assert FundosNet(verify_ssl=False).verify_ssl is False
