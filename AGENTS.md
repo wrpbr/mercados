@@ -20,7 +20,8 @@ Com `ENV_TYPE=development`, os alvos que executam a aplicação rodam diretament
 - Nomes de domínio, documentação, comentários e mensagens da CLI são em PT-BR, sem acentos em identificadores. Código genérico pode usar Inglês. Preserve o idioma de comentários e _docstrings_ existentes.
 - Prefira a _stdlib_ e as dependências já adotadas. Não introduza `pandas`; processe CSV com `csv` e valores monetários com `Decimal`.
 - Use `pathlib.Path` para caminhos, `dataclass` para dados estruturados e funções de conversão/normalização pequenas e determinísticas. Cada _dataclass_ pública deve manter `serialize()` com chaves na mesma ordem dos campos, pois isso é testado.
-- Clientes HTTP devem reutilizar `create_session`, enviar `USER_AGENT`, ter _timeout_ explícito e preservar o tratamento de erros da fonte. Não faça chamadas HTTP reais em testes.
+- Clientes HTTP devem reutilizar `create_session`, enviar `USER_AGENT`, ter _timeout_ explícito e preservar o tratamento de erros da fonte. Não desligue a verificação de certificado (`verify=False`). Não faça chamadas HTTP reais em testes.
+- Para dado publicado em arquivo, separe o download da leitura: exponha `url_<dado>(...)` e `le_<dado>(arquivo, ...)` como métodos estáticos, sem rede e sem carregar o arquivo inteiro em memória quando o formato permitir; o método que baixa usa os dois.
 - Trate formatos, _encoding_, colunas e valores das fontes como contratos externos voláteis: inspecione arquivos reais, valide hipóteses sobre o conjunto completo e cubra casos históricos e de borda em testes. Não invente mapeamentos, códigos ou normalizações sem evidência.
 - Para valores categóricos recebidos de uma fonte, trate explicitamente todos os valores conhecidos e levante erro com contexto para valores novos ou desconhecidos. Não use um padrão silencioso.
 
