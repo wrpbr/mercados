@@ -177,7 +177,8 @@ class InformeDiarioFundo:
     fundo_tipo: str = None
     cotistas: int = None
     # Identificador da subclasse (coluna `ID_SUBCLASSE`, que não existe nos arquivos antigos). A mesma classe pode ter
-    # mais de um informe na mesma data, um para cada subclasse, e só este campo os diferencia.
+    # mais de um informe na mesma data, um para cada subclasse. O tipo (`fundo_tipo`) também diferencia informes: no
+    # arquivo de 2026-07 um mesmo CNPJ aparece na mesma data como `FI` e como `CLASSES - FIF`, sem subclasse.
     codigo_subclasse: str | None = None
 
     @classmethod
