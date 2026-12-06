@@ -295,6 +295,31 @@ class AtivoIndice:
         }
 
 
+_TAMANHO_LINHA_COTAHIST = 246  # Os 245 caracteres do layout e a quebra de linha
+
+
+def _corrige_linha_cotahist(linha: str, numero: int) -> str:
+    """
+    Devolve com o tamanho do layout uma linha do arquivo de cotações históricas que foi lida como ISO-8859-1
+
+    O arquivo é ISO-8859-1, mas a B3 já publicou caractere acentuado em UTF-8: no pregão de 2026-10-22 um nome de
+    pregão veio com "Â" em 2 bytes, a linha ficou 1 byte maior que o layout e os campos depois do nome saíam
+    deslocados. A linha que só tem o tamanho do layout quando lida como UTF-8 é devolvida assim; qualquer outro
+    tamanho levanta erro.
+    """
+    try:
+        corrigida = linha.encode("iso-8859-1").decode("utf-8")
+    except UnicodeError:
+        corrigida = ""
+    if len(corrigida) != _TAMANHO_LINHA_COTAHIST:
+        tamanho = len(linha.rstrip("\r\n"))
+        raise ValueError(
+            f"Linha {numero} do arquivo de cotações com {tamanho} caracteres"
+            f" (esperados {_TAMANHO_LINHA_COTAHIST - 1})"
+        )
+    return corrigida
+
+
 @dataclass
 class NegociacaoBolsa:
     quantidade: Optional[int]
@@ -1335,9 +1360,11 @@ class B3:
                     f"Esperado apenas um arquivo dentro do ZIP de negociação em bolsa, encontrados: {filenames}"
                 )
             with io.TextIOWrapper(zf.open(zf.filelist[0].filename), encoding="iso-8859-1") as fobj:
-                for line in fobj:
+                for numero, line in enumerate(fobj, start=1):
                     if line[:2] != "01":  # Não é um registro de fato
                         continue
+                    if len(line) != _TAMANHO_LINHA_COTAHIST:
+                        line = _corrige_linha_cotahist(line, numero)
                     yield NegociacaoBolsa.from_line(line)
 
     def negociacao_bolsa(self, frequencia: str, data: datetime.date) -> Iterator[NegociacaoBolsa]:

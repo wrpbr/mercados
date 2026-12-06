@@ -122,6 +122,35 @@ def test_le_zip_negociacao_bolsa_mais_de_um_arquivo() -> None:
         list(B3.le_zip_negociacao_bolsa(zip_fobj))
 
 
+@pytest.mark.parametrize("codificacao", ["iso-8859-1", "utf-8"])
+def test_le_zip_negociacao_bolsa_nome_com_acento(codificacao: str) -> None:
+    # O arquivo é ISO-8859-1, mas a B3 já publicou caractere acentuado em UTF-8 (pregão de 2026-10-22): o caractere
+    # ocupa 2 bytes e a linha fica 1 byte maior que o layout
+    sem_acento = b"FICT3       010FICTICIA    "
+    amostra = COTAHIST_AMOSTRA.read_bytes()
+    assert amostra.count(sem_acento) == 1
+    conteudo = amostra.replace(sem_acento, "FICT3       010FICTÍCIA    ".encode(codificacao))
+    negociacoes = list(B3.le_zip_negociacao_bolsa(cria_zip({"COTAHIST_D04122026.TXT": conteudo})))
+
+    assert len(negociacoes) == 10
+    por_codigo = {negociacao.codigo_negociacao: negociacao for negociacao in negociacoes}
+    assert por_codigo["FICT3"].nome_pregao == "FICTÍCIA"
+    # Os campos depois do nome continuam nas posições do layout
+    assert por_codigo["FICT3"].tipo_papel == "ON      NM"
+    assert por_codigo["FICT3"].preco_ultimo == Decimal("10.40")
+    assert por_codigo["FICT3"].codigo_isin == "BRFICTACNOR1"
+    assert por_codigo["FICT3"].distribuicao == 101
+
+
+def test_le_zip_negociacao_bolsa_linha_fora_do_layout() -> None:
+    completa = b"FICT4       010"
+    amostra = COTAHIST_AMOSTRA.read_bytes()
+    assert amostra.count(completa) == 1
+    conteudo = amostra.replace(completa, b"FICT4      010")  # Um caractere a menos no segundo registro
+    with pytest.raises(ValueError, match="Linha 3 do arquivo de cotações com 244 caracteres"):
+        list(B3.le_zip_negociacao_bolsa(cria_zip({"COTAHIST_D04122026.TXT": conteudo})))
+
+
 @pytest.mark.parametrize(
     "status_code, conteudo",
     [
