@@ -5,10 +5,11 @@ import re
 import tempfile
 import uuid
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import BinaryIO, Iterator, Optional
+from typing import BinaryIO, Callable, Iterator, Optional, TextIO, TypeVar
 from urllib.parse import urljoin
 
 from lxml.html import document_fromstring
@@ -37,6 +38,131 @@ _REGEXP_PARAMETROS_INTERNA = re.compile(r"'(.*?)'|(\d+)", flags=re.DOTALL)
 _REGEXP_INFO_FUNCTION = re.compile('''class='fi-info'[^>]*onmouseover="([^>]*)"''', flags=re.DOTALL)
 RAD_BASE_URL = "https://www.rad.cvm.gov.br/ENETWeb/"
 _DESCRICAO_CLI = "Coleta notícias e faz buscas no RAD/EmpresaNet"
+_Registro = TypeVar("_Registro")
+# Colunas dos CSVs de companhias abertas do Portal de Dados Abertos, como publicadas em 2026-12
+_COLUNAS_CADASTRO_COMPANHIAS = (
+    "CNPJ_CIA",
+    "DENOM_SOCIAL",
+    "DENOM_COMERC",
+    "DT_REG",
+    "DT_CONST",
+    "DT_CANCEL",
+    "MOTIVO_CANCEL",
+    "SIT",
+    "DT_INI_SIT",
+    "CD_CVM",
+    "SETOR_ATIV",
+    "TP_MERC",
+    "CATEG_REG",
+    "DT_INI_CATEG",
+    "SIT_EMISSOR",
+    "DT_INI_SIT_EMISSOR",
+    "CONTROLE_ACIONARIO",
+    "TP_ENDER",
+    "LOGRADOURO",
+    "COMPL",
+    "BAIRRO",
+    "MUN",
+    "UF",
+    "PAIS",
+    "CEP",
+    "DDD_TEL",
+    "TEL",
+    "DDD_FAX",
+    "FAX",
+    "EMAIL",
+    "TP_RESP",
+    "RESP",
+    "DT_INI_RESP",
+    "LOGRADOURO_RESP",
+    "COMPL_RESP",
+    "BAIRRO_RESP",
+    "MUN_RESP",
+    "UF_RESP",
+    "PAIS_RESP",
+    "CEP_RESP",
+    "DDD_TEL_RESP",
+    "TEL_RESP",
+    "DDD_FAX_RESP",
+    "FAX_RESP",
+    "EMAIL_RESP",
+    "CNPJ_AUDITOR",
+    "AUDITOR",
+)
+_COLUNAS_DOCUMENTOS_COMPANHIAS = (
+    "CNPJ_Companhia",
+    "Nome_Companhia",
+    "Codigo_CVM",
+    "Data_Referencia",
+    "Categoria",
+    "Tipo",
+    "Especie",
+    "Assunto",
+    "Data_Entrega",
+    "Tipo_Apresentacao",
+    "Protocolo_Entrega",
+    "Versao",
+    "Link_Download",
+)
+
+
+def _texto_ou_none(valor: str) -> str | None:
+    """Tira os espaços das pontas e devolve `None` no lugar do texto vazio"""
+    return valor.strip() or None
+
+
+def _cnpj_ou_none(valor: str) -> str | None:
+    """Tira a pontuação do CNPJ e devolve `None` no lugar do texto vazio"""
+    return REGEXP_CNPJ_SEPARATORS.sub("", valor).strip() or None
+
+
+def _data_ou_none(valor: str) -> datetime.date | None:
+    """Converte a data no formato YYYY-MM-DD e devolve `None` no lugar do texto vazio"""
+    data: datetime.date | None = parse_iso_date(valor)
+    return data
+
+
+def _data_obrigatoria(valor: str) -> datetime.date:
+    """Converte a data no formato YYYY-MM-DD e levanta erro se ela não vier preenchida"""
+    data = _data_ou_none(valor)
+    if data is None:
+        raise ValueError(f"Data obrigatória não preenchida: {valor!r}")
+    return data
+
+
+@contextmanager
+def _abre_binario(arquivo: str | Path | BinaryIO) -> Iterator[BinaryIO]:
+    """Abre o caminho em modo binário; o objeto de arquivo já aberto é usado como veio e não é fechado"""
+    if isinstance(arquivo, (str, Path)):
+        with Path(arquivo).open(mode="rb") as fobj:
+            yield fobj
+    else:
+        yield arquivo
+
+
+def _le_csv_dados_abertos(
+    fobj: TextIO, colunas: tuple[str, ...], converte: Callable[[dict[str, str]], _Registro]
+) -> Iterator[_Registro]:
+    """
+    Lê um CSV de companhias abertas do Portal de Dados Abertos e gera um registro convertido por linha
+
+    Esses arquivos separam os campos com `;` e não delimitam campo com aspas (as aspas fazem parte do texto). O
+    cabeçalho e o número de campos de cada linha são conferidos: coluna nova, ausente ou com outro nome levanta erro,
+    em vez de o dado ser ignorado ou lido na coluna errada.
+    """
+    leitor = csv.reader(fobj, delimiter=";", quoting=csv.QUOTE_NONE)
+    cabecalho = next(leitor, [])
+    if sorted(cabecalho) != sorted(colunas):
+        raise ValueError(f"Cabeçalho inesperado no CSV: {cabecalho!r} (esperado: {list(colunas)!r})")
+    for campos in leitor:
+        if not campos:
+            continue
+        if len(campos) != len(cabecalho):
+            raise ValueError(f"Linha {leitor.line_num} do CSV tem {len(campos)} campos (esperado: {len(cabecalho)})")
+        try:
+            yield converte(dict(zip(cabecalho, campos)))
+        except ValueError as exc:
+            raise ValueError(f"Linha {leitor.line_num} do CSV não pode ser convertida: {exc}") from exc
 
 
 @dataclass
@@ -83,6 +209,227 @@ class InformeDiarioFundo:
             "fundo_tipo": self.fundo_tipo,
             "cotistas": self.cotistas,
             "codigo_subclasse": self.codigo_subclasse,
+        }
+
+
+@dataclass
+class CompanhiaAberta:
+    """
+    Linha do cadastro de companhias abertas do Portal de Dados Abertos da CVM
+
+    A mesma companhia (`codigo_cvm`) aparece em mais de uma linha quando é registrada em mais de um tipo de mercado:
+    essas linhas só diferem em `tipo_mercado`. Os campos com sufixo `_responsavel` são do responsável pela companhia
+    perante a CVM (em geral, o diretor de relações com investidores).
+    """
+
+    cnpj: str
+    denominacao_social: str
+    denominacao_comercial: str | None
+    data_registro: datetime.date | None
+    data_constituicao: datetime.date | None
+    data_cancelamento: datetime.date | None
+    motivo_cancelamento: str | None
+    situacao: str
+    data_inicio_situacao: datetime.date | None
+    codigo_cvm: int
+    setor_atividade: str | None
+    tipo_mercado: str | None
+    categoria_registro: str | None
+    data_inicio_categoria: datetime.date | None
+    situacao_emissor: str | None
+    data_inicio_situacao_emissor: datetime.date | None
+    controle_acionario: str | None
+    tipo_endereco: str | None
+    logradouro: str | None
+    complemento: str | None
+    bairro: str | None
+    municipio: str | None
+    uf: str | None
+    pais: str | None
+    cep: str | None
+    ddd_telefone: str | None
+    telefone: str | None
+    ddd_fax: str | None
+    fax: str | None
+    email: str | None
+    tipo_responsavel: str | None
+    responsavel: str | None
+    data_inicio_responsavel: datetime.date | None
+    logradouro_responsavel: str | None
+    complemento_responsavel: str | None
+    bairro_responsavel: str | None
+    municipio_responsavel: str | None
+    uf_responsavel: str | None
+    pais_responsavel: str | None
+    cep_responsavel: str | None
+    ddd_telefone_responsavel: str | None
+    telefone_responsavel: str | None
+    ddd_fax_responsavel: str | None
+    fax_responsavel: str | None
+    email_responsavel: str | None
+    auditor_cnpj: str | None
+    auditor: str | None
+
+    @classmethod
+    def from_dict(cls, row: dict[str, str]) -> "CompanhiaAberta":
+        return cls(
+            cnpj=REGEXP_CNPJ_SEPARATORS.sub("", row["CNPJ_CIA"]).strip(),
+            denominacao_social=row["DENOM_SOCIAL"].strip(),
+            denominacao_comercial=_texto_ou_none(row["DENOM_COMERC"]),
+            data_registro=_data_ou_none(row["DT_REG"]),
+            data_constituicao=_data_ou_none(row["DT_CONST"]),
+            data_cancelamento=_data_ou_none(row["DT_CANCEL"]),
+            motivo_cancelamento=_texto_ou_none(row["MOTIVO_CANCEL"]),
+            situacao=row["SIT"].strip(),
+            data_inicio_situacao=_data_ou_none(row["DT_INI_SIT"]),
+            codigo_cvm=int(row["CD_CVM"]),
+            setor_atividade=_texto_ou_none(row["SETOR_ATIV"]),
+            tipo_mercado=_texto_ou_none(row["TP_MERC"]),
+            categoria_registro=_texto_ou_none(row["CATEG_REG"]),
+            data_inicio_categoria=_data_ou_none(row["DT_INI_CATEG"]),
+            situacao_emissor=_texto_ou_none(row["SIT_EMISSOR"]),
+            data_inicio_situacao_emissor=_data_ou_none(row["DT_INI_SIT_EMISSOR"]),
+            controle_acionario=_texto_ou_none(row["CONTROLE_ACIONARIO"]),
+            tipo_endereco=_texto_ou_none(row["TP_ENDER"]),
+            logradouro=_texto_ou_none(row["LOGRADOURO"]),
+            complemento=_texto_ou_none(row["COMPL"]),
+            bairro=_texto_ou_none(row["BAIRRO"]),
+            municipio=_texto_ou_none(row["MUN"]),
+            uf=_texto_ou_none(row["UF"]),
+            pais=_texto_ou_none(row["PAIS"]),
+            cep=_texto_ou_none(row["CEP"]),
+            ddd_telefone=_texto_ou_none(row["DDD_TEL"]),
+            telefone=_texto_ou_none(row["TEL"]),
+            ddd_fax=_texto_ou_none(row["DDD_FAX"]),
+            fax=_texto_ou_none(row["FAX"]),
+            email=_texto_ou_none(row["EMAIL"]),
+            tipo_responsavel=_texto_ou_none(row["TP_RESP"]),
+            responsavel=_texto_ou_none(row["RESP"]),
+            data_inicio_responsavel=_data_ou_none(row["DT_INI_RESP"]),
+            logradouro_responsavel=_texto_ou_none(row["LOGRADOURO_RESP"]),
+            complemento_responsavel=_texto_ou_none(row["COMPL_RESP"]),
+            bairro_responsavel=_texto_ou_none(row["BAIRRO_RESP"]),
+            municipio_responsavel=_texto_ou_none(row["MUN_RESP"]),
+            uf_responsavel=_texto_ou_none(row["UF_RESP"]),
+            pais_responsavel=_texto_ou_none(row["PAIS_RESP"]),
+            cep_responsavel=_texto_ou_none(row["CEP_RESP"]),
+            ddd_telefone_responsavel=_texto_ou_none(row["DDD_TEL_RESP"]),
+            telefone_responsavel=_texto_ou_none(row["TEL_RESP"]),
+            ddd_fax_responsavel=_texto_ou_none(row["DDD_FAX_RESP"]),
+            fax_responsavel=_texto_ou_none(row["FAX_RESP"]),
+            email_responsavel=_texto_ou_none(row["EMAIL_RESP"]),
+            auditor_cnpj=_cnpj_ou_none(row["CNPJ_AUDITOR"]),
+            auditor=_texto_ou_none(row["AUDITOR"]),
+        )
+
+    def serialize(self) -> dict[str, int | str | datetime.date | None]:
+        return {
+            "cnpj": self.cnpj,
+            "denominacao_social": self.denominacao_social,
+            "denominacao_comercial": self.denominacao_comercial,
+            "data_registro": self.data_registro,
+            "data_constituicao": self.data_constituicao,
+            "data_cancelamento": self.data_cancelamento,
+            "motivo_cancelamento": self.motivo_cancelamento,
+            "situacao": self.situacao,
+            "data_inicio_situacao": self.data_inicio_situacao,
+            "codigo_cvm": self.codigo_cvm,
+            "setor_atividade": self.setor_atividade,
+            "tipo_mercado": self.tipo_mercado,
+            "categoria_registro": self.categoria_registro,
+            "data_inicio_categoria": self.data_inicio_categoria,
+            "situacao_emissor": self.situacao_emissor,
+            "data_inicio_situacao_emissor": self.data_inicio_situacao_emissor,
+            "controle_acionario": self.controle_acionario,
+            "tipo_endereco": self.tipo_endereco,
+            "logradouro": self.logradouro,
+            "complemento": self.complemento,
+            "bairro": self.bairro,
+            "municipio": self.municipio,
+            "uf": self.uf,
+            "pais": self.pais,
+            "cep": self.cep,
+            "ddd_telefone": self.ddd_telefone,
+            "telefone": self.telefone,
+            "ddd_fax": self.ddd_fax,
+            "fax": self.fax,
+            "email": self.email,
+            "tipo_responsavel": self.tipo_responsavel,
+            "responsavel": self.responsavel,
+            "data_inicio_responsavel": self.data_inicio_responsavel,
+            "logradouro_responsavel": self.logradouro_responsavel,
+            "complemento_responsavel": self.complemento_responsavel,
+            "bairro_responsavel": self.bairro_responsavel,
+            "municipio_responsavel": self.municipio_responsavel,
+            "uf_responsavel": self.uf_responsavel,
+            "pais_responsavel": self.pais_responsavel,
+            "cep_responsavel": self.cep_responsavel,
+            "ddd_telefone_responsavel": self.ddd_telefone_responsavel,
+            "telefone_responsavel": self.telefone_responsavel,
+            "ddd_fax_responsavel": self.ddd_fax_responsavel,
+            "fax_responsavel": self.fax_responsavel,
+            "email_responsavel": self.email_responsavel,
+            "auditor_cnpj": self.auditor_cnpj,
+            "auditor": self.auditor,
+        }
+
+
+@dataclass
+class DocumentoCompanhiaAberta:
+    """
+    Documento periódico ou eventual (IPE) entregue por uma companhia aberta, como listado no Portal de Dados Abertos
+
+    O arquivo não tem identificador único de documento: o protocolo vem vazio em parte das linhas e há linhas
+    repetidas por inteiro. Nos arquivos de 2025 e 2026, `url_download` é o campo que distingue um documento do outro.
+    """
+
+    companhia_cnpj: str
+    companhia_nome: str
+    codigo_cvm: int
+    data_referencia: datetime.date | None
+    categoria: str
+    tipo: str | None
+    especie: str | None
+    assunto: str | None
+    data_entrega: datetime.date
+    tipo_apresentacao: str
+    protocolo: str | None
+    versao: int
+    url_download: str
+
+    @classmethod
+    def from_dict(cls, row: dict[str, str]) -> "DocumentoCompanhiaAberta":
+        return cls(
+            companhia_cnpj=REGEXP_CNPJ_SEPARATORS.sub("", row["CNPJ_Companhia"]).strip(),
+            companhia_nome=row["Nome_Companhia"].strip(),
+            codigo_cvm=int(row["Codigo_CVM"]),
+            data_referencia=_data_ou_none(row["Data_Referencia"]),
+            categoria=row["Categoria"].strip(),
+            tipo=_texto_ou_none(row["Tipo"]),
+            especie=_texto_ou_none(row["Especie"]),
+            assunto=_texto_ou_none(row["Assunto"]),
+            data_entrega=_data_obrigatoria(row["Data_Entrega"]),
+            tipo_apresentacao=row["Tipo_Apresentacao"].strip(),
+            protocolo=_texto_ou_none(row["Protocolo_Entrega"]),
+            versao=int(row["Versao"]),
+            url_download=row["Link_Download"].strip(),
+        )
+
+    def serialize(self) -> dict[str, int | str | datetime.date | None]:
+        return {
+            "companhia_cnpj": self.companhia_cnpj,
+            "companhia_nome": self.companhia_nome,
+            "codigo_cvm": self.codigo_cvm,
+            "data_referencia": self.data_referencia,
+            "categoria": self.categoria,
+            "tipo": self.tipo,
+            "especie": self.especie,
+            "assunto": self.assunto,
+            "data_entrega": self.data_entrega,
+            "tipo_apresentacao": self.tipo_apresentacao,
+            "protocolo": self.protocolo,
+            "versao": self.versao,
+            "url_download": self.url_download,
         }
 
 
@@ -258,6 +605,68 @@ class CVM:
         response.raise_for_status()
         zip_fobj = io.BytesIO(response.content)
         yield from self.le_zip_informe_diario_fundo(zip_fobj, ano_mes)
+
+    @staticmethod
+    def url_cadastro_companhias_abertas() -> str:
+        """URL do CSV com o cadastro de todas as companhias abertas, inclusive as de registro cancelado"""
+        return "https://dados.cvm.gov.br/dados/CIA_ABERTA/CAD/DADOS/cad_cia_aberta.csv"
+
+    @staticmethod
+    def le_csv_cadastro_companhias_abertas(arquivo: str | Path | BinaryIO) -> Iterator[CompanhiaAberta]:
+        """
+        Lê o CSV do cadastro de companhias abertas já baixado e gera uma `CompanhiaAberta` por linha, na ordem do
+        arquivo
+
+        Não faz requisições nem guarda o arquivo inteiro em memória: use junto com `url_cadastro_companhias_abertas`
+        quando o download é feito (e guardado em disco) por quem chama.
+
+        :param arquivo: caminho do CSV ou objeto de arquivo binário (o arquivo vem em ISO-8859-1)
+        """
+        with _abre_binario(arquivo) as binario:
+            fobj = io.TextIOWrapper(binario, encoding="iso-8859-1", newline="")
+            try:
+                yield from _le_csv_dados_abertos(fobj, _COLUNAS_CADASTRO_COMPANHIAS, CompanhiaAberta.from_dict)
+            finally:
+                fobj.detach()  # Quem abriu o arquivo binário é quem o fecha
+
+    def cadastro_companhias_abertas(self) -> Iterator[CompanhiaAberta]:
+        """Baixa e converte o cadastro de companhias abertas (uma linha por companhia e tipo de mercado)"""
+        response = self.session.get(self.url_cadastro_companhias_abertas(), timeout=self.timeout)
+        response.raise_for_status()
+        yield from self.le_csv_cadastro_companhias_abertas(io.BytesIO(response.content))
+
+    @staticmethod
+    def url_documentos_companhias_abertas(ano: int) -> str:
+        """URL do ZIP com os documentos periódicos e eventuais (IPE) entregues pelas companhias abertas em um ano"""
+        return f"https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/IPE/DADOS/ipe_cia_aberta_{ano}.zip"
+
+    @staticmethod
+    def le_zip_documentos_companhias_abertas(arquivo: str | Path | BinaryIO) -> Iterator[DocumentoCompanhiaAberta]:
+        """
+        Lê o ZIP anual de documentos (IPE) já baixado e gera um `DocumentoCompanhiaAberta` por linha, na ordem do
+        arquivo
+
+        Não faz requisições nem guarda o arquivo inteiro em memória: use junto com `url_documentos_companhias_abertas`
+        quando o download é feito (e guardado em disco) por quem chama. Linhas repetidas no arquivo saem repetidas.
+
+        :param arquivo: caminho do ZIP ou objeto de arquivo binário
+        """
+        with zipfile.ZipFile(arquivo) as zf:
+            if len(zf.filelist) != 1:
+                filenames = ", ".join(sorted(info.filename for info in zf.filelist))
+                raise RuntimeError(f"ZIP de documentos deveria ter um único CSV - arquivos encontrados: {filenames}")
+            with io.TextIOWrapper(
+                zf.open(zf.filelist[0].filename, mode="r"), encoding="iso-8859-1", newline=""
+            ) as fobj:
+                yield from _le_csv_dados_abertos(
+                    fobj, _COLUNAS_DOCUMENTOS_COMPANHIAS, DocumentoCompanhiaAberta.from_dict
+                )
+
+    def documentos_companhias_abertas(self, ano: int) -> Iterator[DocumentoCompanhiaAberta]:
+        """Baixa e converte o ZIP dos documentos (IPE) entregues pelas companhias abertas em um ano"""
+        response = self.session.get(self.url_documentos_companhias_abertas(ano), timeout=self.timeout)
+        response.raise_for_status()
+        yield from self.le_zip_documentos_companhias_abertas(io.BytesIO(response.content))
 
     def contas_fundos(self):
         response = self.session.get(
