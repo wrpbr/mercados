@@ -8,7 +8,7 @@ import zipfile
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Iterator, Optional
 from urllib.parse import urljoin
 
 from lxml.html import document_fromstring
@@ -195,7 +195,8 @@ class CVM:
             params["b_start:int"] += 60
             finished = len(items) != params["b_size"]
 
-    def url_informe_diario_fundo(self, ano_mes: datetime.date | str):
+    @staticmethod
+    def url_informe_diario_fundo(ano_mes: datetime.date | str) -> str:
         if isinstance(ano_mes, str):
             ano_mes = parse_iso_month(ano_mes)
         if (ano_mes.year, ano_mes.month) >= (2021, 1):
@@ -203,25 +204,41 @@ class CVM:
         else:
             return f"https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/HIST/inf_diario_fi_{ano_mes.year}.zip"
 
-    def _le_zip_informe_diario(self, zip_filename, data):
-        zf = zipfile.ZipFile(zip_filename)
-        if len(zf.filelist) == 1:
-            # A partir de 2021 os arquivos ZIP são mensais e existe apenas 1 CSV por ZIP
-            inner_filename = zf.filelist[0].filename
-        else:
-            # Antes de 2021 os ZIPs contém 12 CSVs, um para cada mês. Baixamos o ZIP inteiro e selecionamos apenas o
-            # CSV do mês de interesse.
-            expected_filename = f"inf_diario_fi_{data.year}{data.month:02d}.csv"
-            result = [info.filename for info in zf.filelist if info.filename == expected_filename]
-            if not result:
-                filenames = ", ".join(sorted(info.filename for info in zf.filelist))
-                raise RuntimeError(f"CSV de informe mensal não encontrado no ZIP - arquivos disponíveis: {filenames}")
-            inner_filename = result[0]
-        with io.TextIOWrapper(zf.open(inner_filename, mode="r"), encoding="iso-8859-1") as fobj:
-            for row in csv.DictReader(fobj, delimiter=";"):
-                yield InformeDiarioFundo.from_dict({key.lower(): value for key, value in row.items()})
+    @staticmethod
+    def le_zip_informe_diario_fundo(
+        arquivo: str | Path | BinaryIO, ano_mes: datetime.date | str
+    ) -> Iterator[InformeDiarioFundo]:
+        """
+        Lê um arquivo ZIP de informe diário já baixado e gera um `InformeDiarioFundo` por linha do mês pedido
 
-    def informe_diario_fundo(self, ano_mes: datetime.date | str):
+        Não faz requisições: use junto com `url_informe_diario_fundo` quando o download é feito (e guardado em disco)
+        por quem chama.
+
+        :param arquivo: caminho do ZIP ou objeto de arquivo binário
+        :param ano_mes: mês dos informes (`datetime.date` ou string nos formatos YYYY-MM ou YYYY-MM-DD)
+        """
+        if isinstance(ano_mes, str):
+            ano_mes = parse_iso_month(ano_mes)
+        with zipfile.ZipFile(arquivo) as zf:
+            if len(zf.filelist) == 1:
+                # A partir de 2021 os arquivos ZIP são mensais e existe apenas 1 CSV por ZIP
+                inner_filename = zf.filelist[0].filename
+            else:
+                # Antes de 2021 os ZIPs contém 12 CSVs, um para cada mês. Baixamos o ZIP inteiro e selecionamos apenas
+                # o CSV do mês de interesse.
+                expected_filename = f"inf_diario_fi_{ano_mes.year}{ano_mes.month:02d}.csv"
+                result = [info.filename for info in zf.filelist if info.filename == expected_filename]
+                if not result:
+                    filenames = ", ".join(sorted(info.filename for info in zf.filelist))
+                    raise RuntimeError(
+                        f"CSV de informe mensal não encontrado no ZIP - arquivos disponíveis: {filenames}"
+                    )
+                inner_filename = result[0]
+            with io.TextIOWrapper(zf.open(inner_filename, mode="r"), encoding="iso-8859-1") as fobj:
+                for row in csv.DictReader(fobj, delimiter=";"):
+                    yield InformeDiarioFundo.from_dict({key.lower(): value for key, value in row.items()})
+
+    def informe_diario_fundo(self, ano_mes: datetime.date | str) -> Iterator[InformeDiarioFundo]:
         """
         Baixa e converte o arquivo ZIP de informe diário para todos os fundos de um determinado mês
 
@@ -235,7 +252,7 @@ class CVM:
         response = self.session.get(url, timeout=self.timeout)
         response.raise_for_status()
         zip_fobj = io.BytesIO(response.content)
-        yield from self._le_zip_informe_diario(zip_fobj, ano_mes)
+        yield from self.le_zip_informe_diario_fundo(zip_fobj, ano_mes)
 
     def contas_fundos(self):
         response = self.session.get(
