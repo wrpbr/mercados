@@ -5,7 +5,9 @@ import json
 from calendar import monthrange
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Optional
+from pathlib import Path
+from typing import BinaryIO, Iterator, Optional
+from urllib.parse import urlencode
 
 from mercados.utils import USER_AGENT, create_session, parse_br_date, parse_date
 
@@ -150,6 +152,65 @@ class BancoCentral:
         # Por algum motivo, o serviço REST "novoselic" não retorna resultados caso o cabeçalho `Accept` seja passado
         del self.session.headers["Accept"]
 
+    @staticmethod
+    def url_serie_temporal(
+        nome_ou_codigo: str | int,
+        inicio: Optional[datetime.date | str] = None,
+        fim: Optional[datetime.date | str] = None,
+    ) -> str:
+        """
+        URL da API de séries temporais do Banco Central para uma série e um período
+
+        Série de periodicidade diária precisa de `inicio`: sem a data, a API recusa o pedido (nessas séries ela aceita
+        uma janela de, no máximo, 10 anos por consulta).
+
+        :param str | int nome_ou_codigo: nome da série temporal a ser usada (ver lista na variável `series`) ou código
+        usado pelo SGS.
+        :param datetime.date inicio: (opcional) Data de início dos dados. Se não especificado, pegará desde o início da
+        série (pode ser demorado).
+        :param datetime.date fim: (opcional) Data de fim dos dados. Se não especificado, pegará até o final da série.
+        """
+        # TODO: guardar metadados de periodicidade de séires e, para séries diárias, a data de início deve ser
+        # obrigatória.
+        if isinstance(nome_ou_codigo, str):
+            codigo = BancoCentral.series.get(nome_ou_codigo)
+            if codigo is None:
+                raise ValueError(f"Nome de série não encontrado: {repr(nome_ou_codigo)}")
+        else:
+            codigo = nome_ou_codigo
+        if isinstance(inicio, str):
+            inicio = parse_date("iso-date", inicio)
+        if isinstance(fim, str):
+            fim = parse_date("iso-date", fim)
+        params = {"formato": "json"}
+        if inicio is not None:
+            params["dataInicial"] = inicio.strftime("%d/%m/%Y")
+        if fim is not None:
+            params["dataFinal"] = fim.strftime("%d/%m/%Y")
+        # As barras das datas vão sem codificar, como no exemplo que a própria API devolve nas mensagens de erro
+        return f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{codigo}/dados?{urlencode(params, safe='/')}"
+
+    @staticmethod
+    def le_json_serie_temporal(arquivo: str | Path | BinaryIO) -> Iterator[Taxa]:
+        """
+        Lê a resposta (JSON) da API de séries temporais já baixada e gera uma `Taxa` por data, na ordem do arquivo
+
+        Não faz requisições: use junto com `url_serie_temporal` quando o download é feito (e guardado em disco) por
+        quem chama. O JSON é carregado inteiro em memória (a biblioteca padrão não o lê em partes). Quando a API recusa
+        o pedido, a resposta é um objeto com a mensagem de erro em vez da lista de valores, e `ValueError` é levantado.
+
+        :param arquivo: caminho do JSON ou objeto de arquivo binário
+        """
+        if isinstance(arquivo, (str, Path)):
+            with Path(arquivo).open(mode="rb") as fobj:
+                dados = json.load(fobj)
+        else:
+            dados = json.load(arquivo)
+        if not isinstance(dados, list):
+            raise ValueError(f"Resposta da API de séries temporais não é uma lista de valores: {str(dados)[:300]}")
+        for row in dados:
+            yield Taxa(data=parse_br_date(row["data"]), valor=Decimal(row["valor"]))
+
     def serie_temporal(
         self,
         nome_ou_codigo: str | int,
@@ -165,25 +226,8 @@ class BancoCentral:
         série (pode ser demorado).
         :param datetime.date fim: (opcional) Data de fim dos dados. Se não especificado, pegará até o final da série.
         """
-        # TODO: guardar metadados de periodicidade de séires e, para séries diárias, a data de início deve ser
-        # obrigatória.
-        if isinstance(nome_ou_codigo, str):
-            codigo = self.series.get(nome_ou_codigo)
-            if codigo is None:
-                raise ValueError(f"Nome de série não encontrado: {repr(nome_ou_codigo)}")
-        else:
-            codigo = nome_ou_codigo
-        if isinstance(inicio, str):
-            inicio = parse_date("iso-date", inicio)
-        if isinstance(fim, str):
-            fim = parse_date("iso-date", fim)
-        url = f"https://api.bcb.gov.br/dados/serie/bcdata.sgs.{codigo}/dados"
-        params = {"formato": "json"}
-        if inicio is not None:
-            params["dataInicial"] = inicio.strftime("%d/%m/%Y")
-        if fim is not None:
-            params["dataFinal"] = fim.strftime("%d/%m/%Y")
-        response = self.session.get(url, params=params, timeout=self.timeout)
+        url = self.url_serie_temporal(nome_ou_codigo, inicio=inicio, fim=fim)
+        response = self.session.get(url, timeout=self.timeout)
         if not response.ok:
             from json import JSONDecodeError
 
@@ -193,7 +237,7 @@ class BancoCentral:
                 args = response.content.decode(response.apparent_encoding)
             raise RuntimeError("Erro ao coletar dados de série temporal", args)
         response.raise_for_status()
-        return [Taxa(data=parse_br_date(row["data"]), valor=Decimal(row["valor"])) for row in response.json()]
+        return list(self.le_json_serie_temporal(io.BytesIO(response.content)))
 
     def _novoselic_csv_request(self, filtro: dict, ordenacao: list[dict]):
         response = self.session.post(
