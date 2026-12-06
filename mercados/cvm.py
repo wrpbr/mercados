@@ -50,12 +50,16 @@ class InformeDiarioFundo:
     valor_carteira: Decimal = None
     fundo_tipo: str = None
     cotistas: int = None
+    # Identificador da subclasse (coluna `ID_SUBCLASSE`, que não existe nos arquivos antigos). A mesma classe pode ter
+    # mais de um informe na mesma data, um para cada subclasse, e só este campo os diferencia.
+    codigo_subclasse: str | None = None
 
     @classmethod
     def from_dict(cls, row):
         cnpj_fundo = row["cnpj_fundo"] if "cnpj_fundo" in row else row["cnpj_fundo_classe"]
         tp_fundo = row.get("tp_fundo") if "tp_fundo" in row else row.get("tp_fundo_classe")  # Não existe para 201901
         return cls(
+            codigo_subclasse=row.get("id_subclasse") or None,
             data_competencia=parse_iso_date(row["dt_comptc"]),
             cotistas=int(row["nr_cotst"]) if row["nr_cotst"] else None,  # Não existe em alguns registros de 2004
             fundo_tipo=tp_fundo,
@@ -67,7 +71,7 @@ class InformeDiarioFundo:
             valor_carteira=Decimal(row["vl_total"]) if row["vl_total"] else None,
         )
 
-    def serialize(self):
+    def serialize(self) -> dict[str, Decimal | int | str | datetime.date | None]:
         return {
             "fundo_cnpj": self.fundo_cnpj,
             "data_competencia": self.data_competencia,
@@ -78,6 +82,7 @@ class InformeDiarioFundo:
             "valor_carteira": self.valor_carteira,
             "fundo_tipo": self.fundo_tipo,
             "cotistas": self.cotistas,
+            "codigo_subclasse": self.codigo_subclasse,
         }
 
 

@@ -138,7 +138,8 @@ Dados que podem ser baixados da CVM:
 
 Podemos usar os dados de informes diários de fundos de investimento e montar uma planilha com o histórico dos informes
 diários de um fundo específico. No informe constam dados como o valor da cota, valores de captação e resgate,
-quantidade de cotistas, patrimônio líquido e valor da carteira.
+quantidade de cotistas, patrimônio líquido e valor da carteira. Quando a classe tem subclasses, há um informe para cada
+subclasse na mesma data, identificado pelo campo `codigo_subclasse`.
 
 
 ```python

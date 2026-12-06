@@ -46,6 +46,7 @@ def test_le_zip_informe_diario_fundo() -> None:
         valor_carteira=Decimal("1142139.60"),
         fundo_tipo="CLASSES - FIF",
         cotistas=1,
+        codigo_subclasse=None,
     )
     assert [informe.fundo_tipo for informe in informes[:3]] == ["CLASSES - FIF", "CLASSE FIF/FAPI", "FI"]
 
@@ -57,8 +58,26 @@ def test_le_zip_informe_diario_fundo() -> None:
     assert negativo.valor_carteira == Decimal("-18680206.29")
 
 
-def test_le_zip_informe_diario_fundo_formato_antigo() -> None:
-    # Amostra real de janeiro de 2021: sem o sufixo `_CLASSE` nos nomes das colunas
+def test_le_zip_informe_diario_fundo_diferencia_subclasses() -> None:
+    zip_fobj = cria_zip({"inf_diario_fi_202612.csv": INFORME_AMOSTRA.read_bytes()})
+    informes = [
+        informe
+        for informe in CVM.le_zip_informe_diario_fundo(zip_fobj, datetime.date(2026, 12, 1))
+        if informe.fundo_cnpj == "00832435000100"
+    ]
+
+    # A mesma classe tem dois informes na mesma data: só a subclasse os diferencia
+    assert [informe.data_competencia for informe in informes] == [datetime.date(2026, 12, 1)] * 2
+    assert [informe.codigo_subclasse for informe in informes] == ["CFKON1794851758", "GHCFY1794851302"]
+    assert [informe.cotistas for informe in informes] == [288, 185]
+    assert [informe.patrimonio_liquido for informe in informes] == [
+        Decimal("4891832275.22"),
+        Decimal("4729067846.03"),
+    ]
+
+
+def test_le_zip_informe_diario_fundo_formato_antigo_sem_subclasse() -> None:
+    # Amostra real de janeiro de 2021: sem `ID_SUBCLASSE` e sem o sufixo `_CLASSE` nos nomes das colunas
     zip_fobj = cria_zip({"inf_diario_fi_202101.csv": INFORME_ANTIGO_AMOSTRA.read_bytes()})
     informes = list(CVM.le_zip_informe_diario_fundo(zip_fobj, "2021-01"))
 
@@ -73,6 +92,7 @@ def test_le_zip_informe_diario_fundo_formato_antigo() -> None:
             valor_carteira=Decimal("1097664.87"),
             fundo_tipo="FI",
             cotistas=1,
+            codigo_subclasse=None,
         ),
         InformeDiarioFundo(
             fundo_cnpj="00017024000153",
@@ -84,8 +104,10 @@ def test_le_zip_informe_diario_fundo_formato_antigo() -> None:
             valor_carteira=Decimal("1097742.61"),
             fundo_tipo="FI",
             cotistas=1,
+            codigo_subclasse=None,
         ),
     ]
+    assert list(informes[0].serialize())[-1] == "codigo_subclasse"
 
 
 def test_le_zip_informe_diario_fundo_zip_anual_escolhe_o_mes() -> None:
