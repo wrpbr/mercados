@@ -3,6 +3,7 @@ import datetime
 import io
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Iterator, TextIO
 
 from mercados.utils import USER_AGENT, create_session, parse_br_decimal, parse_date
 
@@ -49,7 +50,7 @@ class TituloRendaFixa:
         assert not row, f"Dados sobraram e não foram extraídos para {cls.__name__}: {row}"
         return obj
 
-    def serialize(self):
+    def serialize(self) -> dict[str, Decimal | str | datetime.date]:
         return {
             "data": self.data,
             "nome": self.nome,
@@ -68,18 +69,35 @@ class Tesouro:
         self.session = create_session(user_agent=user_agent, proxy=proxy)
         self.timeout = timeout
 
-    def historico_titulos(self):
+    @staticmethod
+    def url_historico_titulos() -> str:
+        """URL da planilha (CSV) com o histórico de preços e taxas dos títulos do Tesouro Direto"""
+        return "https://www.tesourotransparente.gov.br/ckan/dataset/df56aa42-484a-4a59-8184-7676580c81e3/resource/796d2059-14e9-44e3-80c9-2d9e30b405c1/download/precotaxatesourodireto.csv"
+
+    @staticmethod
+    def le_csv_historico_titulos(fobj: TextIO) -> Iterator[TituloRendaFixa]:
+        """
+        Lê a planilha (CSV) de histórico de títulos já baixada e gera um `TituloRendaFixa` por linha, na ordem do
+        arquivo
+
+        Não faz requisições nem guarda a planilha inteira em memória: use junto com `url_historico_titulos` quando o
+        download é feito (e guardado em disco) por quem chama.
+
+        :param fobj: objeto de arquivo aberto em modo texto
+        """
+        for row in csv.DictReader(fobj, delimiter=";"):
+            yield TituloRendaFixa.from_dict(row)
+
+    def historico_titulos(self) -> list[TituloRendaFixa]:
         """
         Baixa histórico de preços de títulos diários do Tesouro
 
         Como a planilha é relativamente grande e demora um tempo para baixar, o recomendável é salvar os dados em
         cache.
         """
-        url = "https://www.tesourotransparente.gov.br/ckan/dataset/df56aa42-484a-4a59-8184-7676580c81e3/resource/796d2059-14e9-44e3-80c9-2d9e30b405c1/download/precotaxatesourodireto.csv"
-
-        response = self.session.get(url, timeout=self.timeout)
+        response = self.session.get(self.url_historico_titulos(), timeout=self.timeout)
         csv_data = response.content.decode(response.apparent_encoding)
-        dados = [TituloRendaFixa.from_dict(row) for row in csv.DictReader(io.StringIO(csv_data), delimiter=";")]
+        dados = list(self.le_csv_historico_titulos(io.StringIO(csv_data)))
         dados.sort(key=lambda obj: (obj.data, obj.vencimento.year, obj.nome), reverse=True)
         return dados
 
